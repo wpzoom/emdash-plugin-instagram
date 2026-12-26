@@ -77,6 +77,7 @@ Signing in uses WPZOOM's apps at Meta. Meta sends the person to a page on wpzoom
 
 ## Good to know
 
+- Tested on Node.js with SQLite. Not tested on Cloudflare Workers yet.
 - Videos over 80 MB are not copied.
 - Instagram gives no file for some videos, usually ones with licensed music. Those show their cover, and a click plays them on Instagram.
 - The first copy of videos can take a few minutes. The page can be closed; the hourly check does the rest.

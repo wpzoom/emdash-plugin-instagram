@@ -22,9 +22,12 @@ export const FIELDS = [
 /** A site loads two copies of this file, one built for the server and one as the feed's source, so the list's name is kept outside both. */
 const NAME = Symbol.for("emdash-plugin-instagram.collection");
 const shared = globalThis as { [NAME]?: string };
-export const useCollection = (slug: string) => void (shared[NAME] = slug);
+export const useCollection = (slug?: string) => void (shared[NAME] = slug);
 /** The name of the list on this site. */
 export const collection = () => shared[NAME] ?? "instagram_posts";
+/** A list that lacks some of the plugin's fields and has others of its own is somebody else's, and stays as it is. */
+export const isOthers = (fields: string[]) => FIELDS.some((f) => !fields.includes(f.slug)) && fields.some((slug) => !FIELDS.some((f) => f.slug === slug));
+export const othersMessage = () => `This site already uses a list named "${collection()}" for something else. Give the plugin another name with its option "collection".`;
 export const COLUMNS = [2, 3, 4, 5, 6];
 
 const RULES = { columns: { min: 2, max: 6, usual: 3 }, posts: { min: 1, max: 100, usual: 9 } };

@@ -1,5 +1,5 @@
 import type { PluginContext, StorageCollection } from "emdash";
-import { collection, newestFirst, opens, pick, type Slide } from "./feed.ts";
+import { collection, isOthers, newestFirst, othersMessage, opens, pick, type Slide } from "./feed.ts";
 
 const INSTAGRAM = "https://graph.instagram.com";
 const FACEBOOK = "https://graph.facebook.com/v21.0";
@@ -472,11 +472,17 @@ async function run(ctx: Ctx, config: Config, token: string, time: number) {
 const BUSY = { ok: false as const, message: "The posts are being updated right now. Try again in a minute." };
 const NOT_CONNECTED = { ok: false as const, message: "No Instagram account is connected." };
 
+/** The refusal, when the name of the plugin's list belongs to a list of the site's own. */
+async function refusal(ctx: Ctx) {
+	const list = await ctx.schema.getCollection(collection());
+	return list && isOthers(list.fields.map((f) => f.slug)) ? { ok: false as const, message: othersMessage() } : null;
+}
+
 export async function sync(ctx: Ctx, config: Config, time = RUN_FOR) {
 	return (
 		(await locked(ctx, async () => {
 			const token = await ctx.settings.get<string>("token");
-			return token ? run(ctx, config, token, time) : NOT_CONNECTED;
+			return token ? ((await refusal(ctx)) ?? run(ctx, config, token, time)) : NOT_CONNECTED;
 		})) ?? BUSY
 	);
 }
@@ -489,12 +495,12 @@ export async function runScheduled(ctx: Ctx, config: Config) {
 }
 
 export async function connect(ctx: Ctx, config: Config, input: unknown, time = RUN_FOR) {
-	const { token, account: chosen, newList } = (input ?? {}) as { token?: unknown; account?: unknown; newList?: unknown };
+	const { token, account: chosen } = (input ?? {}) as { token?: unknown; account?: unknown };
 	if (typeof token !== "string" || !/^[\w.-]{20,2000}$/.test(token)) return { ok: false as const, message: "That is not an Instagram access token." };
 
 	const done = await locked(ctx, async () => {
-		// What the plugin remembers went with the list before this one. Without this, none of those posts would come back.
-		if (newList === true) for (const r of await records(ctx)) await remove(ctx, r.id, r.data);
+		const refused = await refusal(ctx);
+		if (refused) return refused;
 		let found: Account[];
 		try {
 			found = await accountsOf(ctx, token);
@@ -537,6 +543,15 @@ export async function connect(ctx: Ctx, config: Config, input: unknown, time = R
 	return done ?? BUSY;
 }
 
+/** Asked right before the list is made. If there was one before, its posts went with it, and as long as they are remembered they would not come back. */
+export async function forget(ctx: Ctx) {
+	const done = await locked(ctx, async () => {
+		if (!(await ctx.schema.getCollection(collection()))) for (const r of await records(ctx)) await remove(ctx, r.id, r.data);
+		return { ok: true as const };
+	});
+	return done ?? BUSY;
+}
+
 export async function disconnect(ctx: Ctx, input: unknown) {
 	const done = await locked(ctx, async () => {
 		await ctx.cron?.cancel("sync");
@@ -568,6 +583,8 @@ export async function save(ctx: Ctx, config: Config, input: unknown) {
 /** Take one post out of the feed, or put it back. It stays known, so a later run leaves it alone. */
 export async function hide(ctx: Ctx, input: unknown) {
 	const { id, hidden } = (input ?? {}) as { id?: unknown; hidden?: unknown };
+	const refused = await refusal(ctx);
+	if (refused) return refused;
 	const found = typeof id === "string" ? await ctx.content.getVersioned(collection(), id) : null;
 	if (!found || typeof hidden !== "boolean") return { ok: false as const, message: "This post is no longer on the site." };
 	if ((found.item.status === "published") === hidden) await ctx.content[hidden ? "unpublish" : "publish"](collection(), found.item.id, { _rev: found._rev });
@@ -587,7 +604,8 @@ async function feedOf(ctx: Ctx) {
 export async function status(ctx: Ctx, config: Config) {
 	const token = await ctx.settings.get<string>("token").catch(() => null);
 	const list = await ctx.schema.getCollection(collection());
-	const [account, state, feed, columns, posts, click] = await Promise.all([ctx.kv.get<Account>("account"), getState(ctx), list ? feedOf(ctx) : [], ctx.settings.get("columns"), ctx.settings.get("posts"), ctx.settings.get("click")]);
+	const own = list && !isOthers(list.fields.map((f) => f.slug));
+	const [account, state, feed, columns, posts, click] = await Promise.all([ctx.kv.get<Account>("account"), getState(ctx), own ? feedOf(ctx) : [], ctx.settings.get("columns"), ctx.settings.get("posts"), ctx.settings.get("click")]);
 	return {
 		/** The hidden list, and the fields it has. Null: the site does not have the list yet. */
 		list: { slug: collection(), fields: list?.fields.map((f) => f.slug) ?? null },

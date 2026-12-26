@@ -6,7 +6,7 @@ import { Loader } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { apiFetch, parseApiResponse } from "emdash/plugin-utils";
 import { useEffect, useRef, useState } from "react";
-import { COLUMNS, FIELDS, LIST } from "../feed.ts";
+import { COLUMNS, FIELDS, isOthers, LIST } from "../feed.ts";
 
 type Via = "instagram" | "facebook";
 
@@ -75,7 +75,7 @@ async function call<T>(route: string, body?: unknown): Promise<T> {
 	return parseApiResponse<T>(res, "The site did not answer. Try again.");
 }
 
-/** Makes the hidden list for the posts, or adds what it lacks. True: the list is new. */
+/** Makes the hidden list for the posts, or adds what it lacks. */
 async function prepareList() {
 	const { slug, fields } = (await call<Status>("status")).list;
 	const post = async (path: string, body: unknown) =>
@@ -83,10 +83,16 @@ async function prepareList() {
 			await apiFetch(`${api()}/schema/collections${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 			"The list for the posts could not be created. Ask an administrator of the site to connect the account.",
 		);
-	if (!fields) await post("", { slug, ...LIST });
+	const missing = FIELDS.filter((f) => !fields?.includes(f.slug));
+	// Nothing is added to a list of the site's own. The server says why when it is asked to connect.
+	if (fields && isOthers(fields)) return;
+	if (!fields) {
+		const { ok, message } = await call<Result>("forget", {});
+		if (!ok) throw new Error(message);
+		await post("", { slug, ...LIST });
+	}
 	// One after the other, because each one changes the same table.
-	for (const field of FIELDS) if (!fields?.includes(field.slug)) await post(`/${slug}/fields`, field);
-	return !fields;
+	for (const field of missing) await post(`/${slug}/fields`, field);
 }
 
 function signInUrl(via: Via, state?: string) {
@@ -248,8 +254,8 @@ function InstagramPage() {
 		setBusy(name);
 		setNote(null);
 		try {
-			const newList = name === "connect" && (await prepareList());
-			const result = await call<Result>(name, newList ? { ...(body as object), newList } : body);
+			if (name === "connect") await prepareList();
+			const result = await call<Result>(name, body);
 			setChoice(null);
 			if (result.choose) return setChoice({ token: (body as { token: string }).token, accounts: result.choose });
 			setNote({ error: !result.ok, text: result.ok ? done(result) : (result.message ?? "Something went wrong. Try again.") });
@@ -319,7 +325,7 @@ function InstagramPage() {
 
 			{status && !status.connected && !choice && busy !== "connect" && (
 				<>
-					<p>Connect an Instagram account and its newest posts appear in its Instagram feed. New posts are added within the hour.</p>
+					<p>Connect an Instagram account and its newest posts appear in the Instagram feed on the site. New posts are added within the hour.</p>
 					<p>The account has to be a Business or Creator account. You can switch for free in the Instagram app, under Settings, Account type and tools.</p>
 					<div style={row}>
 						<Button variant="primary" onClick={() => startSignIn("facebook")}>Connect with Facebook</Button>

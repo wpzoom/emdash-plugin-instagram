@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { newestFirst, pick, useCollection } from "../src/feed.ts";
-import { connect, disconnect, hide, picture, position, runScheduled, save, shortcode, status, sync } from "../src/sync.ts";
+import { connect, disconnect, forget, hide, picture, position, runScheduled, save, shortcode, status, sync } from "../src/sync.ts";
 
 const config = { keep: 5 };
 const TOKEN = "IGTESTtoken0123456789abcdef";
@@ -570,7 +570,8 @@ test("the site can name the list itself, and every copy of the code uses that na
 	useCollection("photos");
 	assert.equal(collection(), "photos");
 	assert.equal((await status(ctx, config)).list.slug, "photos");
-	useCollection("instagram_posts");
+	useCollection();
+	assert.equal(collection(), "instagram_posts");
 });
 
 test("after someone deleted the whole list, disconnecting works and connecting brings the posts back", async () => {
@@ -587,6 +588,31 @@ test("after someone deleted the whole list, disconnecting works and connecting b
 	await start();
 	entries.clear();
 	assert.equal((await connect(ctx, config, { token: TOKEN })).added, 0);
-	ctx.content.delete = async () => false;
-	assert.equal((await connect(ctx, config, { token: TOKEN, newList: true })).added, 3);
+	ctx.schema.getCollection = async () => null;
+	kv.set("lock", Date.now() + 60_000);
+	assert.equal((await forget(ctx)).ok, false);
+	kv.delete("lock");
+	assert.equal((await forget(ctx)).ok, true);
+	ctx.schema.getCollection = schema;
+	assert.equal((await connect(ctx, config, { token: TOKEN })).added, 3);
+	assert.equal((await forget(ctx)).ok, true);
+	assert.equal(records.size, 3);
+});
+
+test("a list of the site's own with the same name is left alone", async () => {
+	await start();
+	const before = [entries.size, media.size, records.size];
+	fields = ["title", "content", "excerpt"].map((slug) => ({ slug }));
+	const [id] = entries.keys();
+	assert.deepEqual((await status(ctx, config)).feed, []);
+	for (const answer of [await connect(ctx, config, { token: TOKEN }), await sync(ctx, config), await hide(ctx, { id, hidden: true })]) {
+		assert.equal(answer.ok, false);
+		assert.match(answer.message, /for something else/);
+	}
+	assert.deepEqual([entries.size, media.size, records.size], before);
+	assert.equal(entries.get(id).status, "published");
+
+	// One with everything the plugin needs is fine, whatever else it has.
+	fields = ["title", "photo", "link", "position", "caption", "slides", "note"].map((slug) => ({ slug }));
+	assert.equal((await sync(ctx, config)).ok, true);
 });

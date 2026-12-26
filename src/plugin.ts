@@ -2,11 +2,11 @@ import { definePlugin } from "emdash";
 import { version } from "../package.json" with { type: "json" };
 import { COLUMNS, useCollection } from "./feed.ts";
 import type { InstagramOptions } from "./index.ts";
-import { connect, disconnect, hide, runScheduled, save, SHORT_RUN, status, sync, type Ctx } from "./sync.ts";
+import { connect, disconnect, forget, hide, runScheduled, save, SHORT_RUN, status, sync, type Ctx } from "./sync.ts";
 
 export function createPlugin(options: InstagramOptions = {}) {
 	const config = { keep: options.keep ?? 24 };
-	if (options.collection) useCollection(options.collection);
+	useCollection(options.collection);
 
 	return definePlugin({
 		id: "instagram",
@@ -29,6 +29,7 @@ export function createPlugin(options: InstagramOptions = {}) {
 			connect: { methods: ["POST"], handler: (ctx) => connect(ctx as unknown as Ctx, config, ctx.input, SHORT_RUN) },
 			sync: { methods: ["POST"], handler: (ctx) => sync(ctx as unknown as Ctx, config, SHORT_RUN) },
 			disconnect: { methods: ["POST"], handler: (ctx) => disconnect(ctx as unknown as Ctx, ctx.input) },
+			forget: { methods: ["POST"], handler: (ctx) => forget(ctx as unknown as Ctx) },
 			save: { methods: ["POST"], handler: (ctx) => save(ctx as unknown as Ctx, config, ctx.input) },
 			hide: { methods: ["POST"], handler: (ctx) => hide(ctx as unknown as Ctx, ctx.input) },
 		},

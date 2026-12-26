@@ -1,0 +1,25 @@
+# Instagram feed for EmDash
+
+A native EmDash plugin, published as the npm package `emdash-plugin-instagram`. What it does and how a site uses it is in `README.md`.
+
+## Build and test
+
+- `npm install`, then `npm test`, `npm run typecheck`, `npm run build`.
+- `npm pack` runs all three and makes the same file that goes to npm. Install that file in a fresh EmDash site (`npm create emdash`) to check a change. A linked folder brings a second copy of EmDash and React and does not work.
+- After installing a new file with the same version number, uninstall first, or npm keeps the old one. Restart the site: the server part is loaded once.
+
+## How it is put together
+
+- `src/index.ts` and `src/plugin.ts` (with `sync.ts`) are built into `dist`. `src/admin` and `src/astro` go out as source, because the site compiles them.
+- So a site has two copies of `src/feed.ts`. The name of the list is kept on `globalThis` for that reason.
+- Only the admin page can create the hidden list, through EmDash's own address for it. The server part has read access to lists only.
+- `@cloudflare/kumo` in `peerDependencies` has to be the exact version EmDash's admin pins. Check it at every EmDash update.
+- Signing in and renewing Facebook tokens go through wpzoom.com and WPZOOM's Meta apps, the same ones as the WordPress plugin Instagram Widget.
+
+## Release
+
+1. Raise `version` in `package.json` and `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`). Nothing else holds the number.
+2. `npm pack`, and test the file in a fresh site.
+3. Commit on `main`, then stop. Pavel pushes and runs `npm publish`.
+
+The registry at plugins.emdashcms.com takes sandboxed plugins only, so this package cannot be listed there. A version for it would be a separate, simpler plugin.
