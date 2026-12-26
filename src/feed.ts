@@ -1,7 +1,30 @@
 /** What the plugin's server, its admin page and the site's grid agree on. */
 
-/** The hidden list the posts are kept in. Needs the fields title, photo, link and position, and caption and slides for the pop-up. */
-export const COLLECTION = "photos";
+/** The hidden list the posts are kept in. A plugin's server part cannot create a list, so its admin page does, when an account is connected. */
+export const LIST = {
+	label: "Instagram posts",
+	labelSingular: "Instagram post",
+	description: "Kept by the Instagram plugin. Not in the menu: the posts are managed on the Instagram page.",
+	icon: "instagram-logo",
+	hidden: true,
+	routable: false,
+	supports: ["drafts"],
+};
+export const FIELDS = [
+	{ slug: "title", label: "Title", type: "string", required: true, searchable: true },
+	{ slug: "photo", label: "Photo", type: "image", required: true },
+	{ slug: "link", label: "Link", type: "url" },
+	{ slug: "position", label: "Position", type: "integer", indexed: true },
+	{ slug: "caption", label: "Caption", type: "text" },
+	{ slug: "slides", label: "Photos and videos", type: "json" },
+];
+
+/** A site loads two copies of this file, one built for the server and one as the feed's source, so the list's name is kept outside both. */
+const NAME = Symbol.for("emdash-plugin-instagram.collection");
+const shared = globalThis as { [NAME]?: string };
+export const useCollection = (slug: string) => void (shared[NAME] = slug);
+/** The name of the list on this site. */
+export const collection = () => shared[NAME] ?? "instagram_posts";
 export const COLUMNS = [2, 3, 4, 5, 6];
 
 const RULES = { columns: { min: 2, max: 6, usual: 3 }, posts: { min: 1, max: 100, usual: 9 } };

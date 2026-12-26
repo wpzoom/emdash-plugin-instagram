@@ -1,0 +1,60 @@
+{
+  "name": "emdash-plugin-instagram",
+  "version": "0.1.0",
+  "description": "An Instagram feed for EmDash sites: the newest posts of an account, copied to the site.",
+  "keywords": [
+    "emdash",
+    "emdash-plugin",
+    "astro",
+    "instagram",
+    "instagram-feed"
+  ],
+  "license": "MIT",
+  "author": "WPZOOM (https://www.wpzoom.com)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wpzoom/emdash-plugin-instagram.git"
+  },
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./plugin": {
+      "types": "./dist/plugin.d.mts",
+      "import": "./dist/plugin.mjs"
+    },
+    "./admin": "./src/admin/index.tsx",
+    "./astro": "./src/astro/index.ts"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsdown src/index.ts src/plugin.ts --format esm --dts --clean",
+    "test": "node --test test/sync.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run typecheck && npm test && npm run build"
+  },
+  "peerDependencies": {
+    "@cloudflare/kumo": "2.19.0",
+    "astro": ">=6.0.0",
+    "emdash": "^1.8.0",
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/kumo": "2.19.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "astro": "^7.5.0",
+    "emdash": "^1.8.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "tsdown": "^0.20.0",
+    "typescript": "^5.9.0"
+  }
+}

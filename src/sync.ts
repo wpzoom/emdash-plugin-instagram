@@ -1,5 +1,5 @@
 import type { PluginContext, StorageCollection } from "emdash";
-import { COLLECTION, newestFirst, opens, pick, type Slide } from "./feed.ts";
+import { collection, newestFirst, opens, pick, type Slide } from "./feed.ts";
 
 const INSTAGRAM = "https://graph.instagram.com";
 const FACEBOOK = "https://graph.facebook.com/v21.0";
@@ -174,10 +174,10 @@ async function records(ctx: Ctx) {
 	return all;
 }
 
-async function* entriesOf(ctx: Ctx, collection: string) {
+async function* entriesOf(ctx: Ctx, slug: string) {
 	let cursor: string | undefined;
 	do {
-		const page = await ctx.content.list(collection, { limit: 100, cursor });
+		const page = await ctx.content.list(slug, { limit: 100, cursor });
 		yield* page.items;
 		cursor = page.hasMore ? page.cursor : undefined;
 	} while (cursor);
@@ -186,7 +186,7 @@ async function* entriesOf(ctx: Ctx, collection: string) {
 /** Entries that already show an Instagram post, by its shortcode. */
 async function existing(ctx: Ctx) {
 	const found = new Map<string, string>();
-	for await (const item of entriesOf(ctx, COLLECTION)) {
+	for await (const item of entriesOf(ctx, collection())) {
 		const code = shortcode(item.data.link);
 		if (code) found.set(code, item.id);
 	}
@@ -202,7 +202,8 @@ async function usedElsewhere(ctx: Ctx, media: string) {
 
 async function remove(ctx: Ctx, id: string, post: Post) {
 	if (!post.adopted) {
-		await ctx.content.delete(COLLECTION, post.entry);
+		// Someone may have deleted the whole list.
+		if (await ctx.schema.getCollection(collection())) await ctx.content.delete(collection(), post.entry);
 		for (const file of [post.media, ...(post.files ?? [])]) if (file && !(await usedElsewhere(ctx, file))) await ctx.media.delete(file);
 	}
 	await ctx.storage.posts.delete(id);
@@ -258,22 +259,22 @@ async function add(ctx: Ctx, m: Media, code: string, timestamp: number) {
 	const post: Post = { entry: "", media: photo.id, timestamp };
 	let entry: string | undefined;
 	try {
-		const created = await ctx.content.create(COLLECTION, {
+		const created = await ctx.content.create(collection(), {
 			title,
 			photo,
 			link: m.permalink,
 			position: position(code, timestamp),
 		});
 		entry = created.id;
-		const versioned = await ctx.content.getVersioned(COLLECTION, entry);
+		const versioned = await ctx.content.getVersioned(collection(), entry);
 		if (!versioned) throw new Error("entry missing after it was created");
-		await ctx.content.publish(COLLECTION, entry, { _rev: versioned._rev });
+		await ctx.content.publish(collection(), entry, { _rev: versioned._rev });
 		post.entry = entry;
 		await ctx.storage.posts.put(code, post);
 		return post;
 	} catch (error) {
 		// Leave nothing half made: the next run tries this post again.
-		if (entry) await ctx.content.delete(COLLECTION, entry).catch(() => {});
+		if (entry) await ctx.content.delete(collection(), entry).catch(() => {});
 		await ctx.media.delete(photo.id).catch(() => {});
 		throw error;
 	}
@@ -281,7 +282,7 @@ async function add(ctx: Ctx, m: Media, code: string, timestamp: number) {
 
 /** Adds what the pop-up shows: the whole caption, every photo of an album, and the videos. */
 async function complete(ctx: Ctx, m: Media, code: string, post: Post) {
-	const entry = await ctx.content.get(COLLECTION, post.entry);
+	const entry = await ctx.content.get(collection(), post.entry);
 	const cover = entry?.data.photo as Slide["photo"] | undefined;
 	const counts = Date.now() - (post.tried ?? 0) > TRY_EVERY;
 	const tries = (post.tries ?? 0) + (counts ? 1 : 0);
@@ -316,14 +317,14 @@ async function complete(ctx: Ctx, m: Media, code: string, post: Post) {
 				if (video) copied.push(video.id);
 				found.push({ photo, video: video && { id: video.id, storageKey: video.storageKey } });
 			}
-			await ctx.content.update(COLLECTION, post.entry, { caption: m.caption ?? "", slides: found });
+			await ctx.content.update(collection(), post.entry, { caption: m.caption ?? "", slides: found });
 			slides = found;
 		}
 		// On a site that keeps revisions the change is a draft until it is published.
 		// Asked again, because the owner may have hidden the post in the meantime.
 		if (entry?.status === "published") {
-			const versioned = await ctx.content.getVersioned(COLLECTION, post.entry);
-			if (versioned?.item.status === "published") await ctx.content.publish(COLLECTION, post.entry, { _rev: versioned._rev });
+			const versioned = await ctx.content.getVersioned(collection(), post.entry);
+			if (versioned?.item.status === "published") await ctx.content.publish(collection(), post.entry, { _rev: versioned._rev });
 		}
 	} catch (error) {
 		// Once the entry shows the files they stay, whatever went wrong after that.
@@ -395,7 +396,7 @@ async function pull(ctx: Ctx, config: Config, token: string, time: number) {
 			if (live.has(id) || post.adopted) continue;
 			if (post.timestamp <= oldest) {
 				// Pushed out by newer posts. One the owner hid is kept on record, so it cannot come back.
-				const item = await ctx.content.get(COLLECTION, post.entry);
+				const item = await ctx.content.get(collection(), post.entry);
 				if (item?.status !== "published") continue;
 			}
 			await remove(ctx, id, post);
@@ -404,7 +405,7 @@ async function pull(ctx: Ctx, config: Config, token: string, time: number) {
 	}
 
 	// The newest first, because those are on the page. A site without the fields has no pop-up.
-	const fields = (await ctx.schema.getCollection(COLLECTION))?.fields.map((f) => f.slug) ?? [];
+	const fields = (await ctx.schema.getCollection(collection()))?.fields.map((f) => f.slug) ?? [];
 	if (fields.includes("caption") && fields.includes("slides"))
 		for (const { m, code } of posts) {
 			const post = known.get(code);
@@ -488,10 +489,12 @@ export async function runScheduled(ctx: Ctx, config: Config) {
 }
 
 export async function connect(ctx: Ctx, config: Config, input: unknown, time = RUN_FOR) {
-	const { token, account: chosen } = (input ?? {}) as { token?: unknown; account?: unknown };
+	const { token, account: chosen, newList } = (input ?? {}) as { token?: unknown; account?: unknown; newList?: unknown };
 	if (typeof token !== "string" || !/^[\w.-]{20,2000}$/.test(token)) return { ok: false as const, message: "That is not an Instagram access token." };
 
 	const done = await locked(ctx, async () => {
+		// What the plugin remembers went with the list before this one. Without this, none of those posts would come back.
+		if (newList === true) for (const r of await records(ctx)) await remove(ctx, r.id, r.data);
 		let found: Account[];
 		try {
 			found = await accountsOf(ctx, token);
@@ -565,16 +568,16 @@ export async function save(ctx: Ctx, config: Config, input: unknown) {
 /** Take one post out of the feed, or put it back. It stays known, so a later run leaves it alone. */
 export async function hide(ctx: Ctx, input: unknown) {
 	const { id, hidden } = (input ?? {}) as { id?: unknown; hidden?: unknown };
-	const found = typeof id === "string" ? await ctx.content.getVersioned(COLLECTION, id) : null;
+	const found = typeof id === "string" ? await ctx.content.getVersioned(collection(), id) : null;
 	if (!found || typeof hidden !== "boolean") return { ok: false as const, message: "This post is no longer on the site." };
-	if ((found.item.status === "published") === hidden) await ctx.content[hidden ? "unpublish" : "publish"](COLLECTION, found.item.id, { _rev: found._rev });
+	if ((found.item.status === "published") === hidden) await ctx.content[hidden ? "unpublish" : "publish"](collection(), found.item.id, { _rev: found._rev });
 	return { ok: true as const };
 }
 
 /** Every post on the site, hidden ones too, for the thumbnails on the Instagram page. */
 async function feedOf(ctx: Ctx) {
 	const feed = [];
-	for await (const { id, status, data } of entriesOf(ctx, COLLECTION)) {
+	for await (const { id, status, data } of entriesOf(ctx, collection())) {
 		const photo = data.photo as { src?: string; meta?: { storageKey?: string } } | null;
 		feed.push({ id, title: String(data.title ?? ""), file: photo?.meta?.storageKey ?? null, src: photo?.src ?? null, hidden: status !== "published", position: data.position as number | null });
 	}
@@ -583,8 +586,11 @@ async function feedOf(ctx: Ctx) {
 
 export async function status(ctx: Ctx, config: Config) {
 	const token = await ctx.settings.get<string>("token").catch(() => null);
-	const [account, state, feed, columns, posts, click] = await Promise.all([ctx.kv.get<Account>("account"), getState(ctx), feedOf(ctx), ctx.settings.get("columns"), ctx.settings.get("posts"), ctx.settings.get("click")]);
+	const list = await ctx.schema.getCollection(collection());
+	const [account, state, feed, columns, posts, click] = await Promise.all([ctx.kv.get<Account>("account"), getState(ctx), list ? feedOf(ctx) : [], ctx.settings.get("columns"), ctx.settings.get("posts"), ctx.settings.get("click")]);
 	return {
+		/** The hidden list, and the fields it has. Null: the site does not have the list yet. */
+		list: { slug: collection(), fields: list?.fields.map((f) => f.slug) ?? null },
 		connected: !!token,
 		via: token && isFacebook(token) ? ("facebook" as const) : ("instagram" as const),
 		username: account?.username ?? null,

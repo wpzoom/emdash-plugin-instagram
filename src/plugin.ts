@@ -1,14 +1,16 @@
 import { definePlugin } from "emdash";
+import { version } from "../package.json" with { type: "json" };
+import { COLUMNS, useCollection } from "./feed.ts";
 import type { InstagramOptions } from "./index.ts";
-import { COLUMNS } from "./feed.ts";
 import { connect, disconnect, hide, runScheduled, save, SHORT_RUN, status, sync, type Ctx } from "./sync.ts";
 
 export function createPlugin(options: InstagramOptions = {}) {
 	const config = { keep: options.keep ?? 24 };
+	if (options.collection) useCollection(options.collection);
 
 	return definePlugin({
 		id: "instagram",
-		version: "0.1.0",
+		version,
 		capabilities: ["content:read", "content:write", "content:publish", "media:read", "media:write", "network:request", "schema:read"],
 		// The account's posts, the page that renews Facebook's tokens, and the two networks photos come from.
 		allowedHosts: ["graph.instagram.com", "graph.facebook.com", "www.wpzoom.com", "*.cdninstagram.com", "*.fbcdn.net"],
@@ -31,6 +33,7 @@ export function createPlugin(options: InstagramOptions = {}) {
 			hide: { methods: ["POST"], handler: (ctx) => hide(ctx as unknown as Ctx, ctx.input) },
 		},
 		admin: {
+			entry: "emdash-plugin-instagram/admin",
 			// "secret" is what makes EmDash store the token encrypted.
 			settingsSchema: {
 				token: { type: "secret", label: "Access token", description: "Filled in when you connect an account. Leave it alone." },

@@ -1,7 +1,7 @@
 ---
 import { getEmDashCollection, getPluginSetting, getSiteSettings, sanitizeHref } from "emdash";
 import { Image } from "emdash/ui";
-import { COLLECTION, firstOnPage, newestFirst, opens, pick, type Shown, type Slide } from "./feed.ts";
+import { collection, firstOnPage, newestFirst, opens, pick, type Shown, type Slide } from "../feed.ts";
 
 /** The posts in a grid. Without props it follows the settings on the Instagram page. */
 interface Props {
@@ -24,7 +24,7 @@ const popup = opens(await setting("click")) === "popup";
 const username = await setting("username");
 const account = username ? `https://www.instagram.com/${username}/` : button && (await getSiteSettings()).social?.instagram;
 
-const { entries, cacheHint } = await getEmDashCollection(COLLECTION, { limit: 100 });
+const { entries, cacheHint } = await getEmDashCollection(collection(), { limit: 100 });
 if (Astro.cache?.enabled) Astro.cache.set(cacheHint);
 const posts = entries
 	.map(({ id, data }) => ({ ...data, id, slides: (Array.isArray(data.slides) && data.slides.length ? data.slides : [{ photo: data.photo }]) as Slide[] }))

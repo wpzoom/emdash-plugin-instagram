@@ -1,8 +1,8 @@
 // The plugin against a stand-in for Instagram and for the CMS.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { newestFirst, pick } from "./feed.ts";
-import { connect, disconnect, hide, picture, position, runScheduled, save, shortcode, status, sync } from "./sync.ts";
+import { newestFirst, pick, useCollection } from "../src/feed.ts";
+import { connect, disconnect, hide, picture, position, runScheduled, save, shortcode, status, sync } from "../src/sync.ts";
 
 const config = { keep: 5 };
 const TOKEN = "IGTESTtoken0123456789abcdef";
@@ -95,7 +95,7 @@ beforeEach(() => {
 		},
 		settings: { get: async (key) => secrets.get(key) ?? null, set: async (key, value) => void secrets.set(key, value), delete: async (key) => secrets.delete(key) },
 		storage: { posts: { query: async () => ({ items: [...records].map(([key, data]) => ({ id: key, data })), hasMore: false }), put: async (key, data) => void records.set(key, data), delete: async (key) => records.delete(key) } },
-		schema: { listCollections: async () => [{ slug: "pages" }, { slug: "photos" }], getCollection: async () => ({ fields }) },
+		schema: { listCollections: async () => [{ slug: "pages" }, { slug: "instagram_posts" }], getCollection: async () => ({ fields }) },
 		cron: { schedule: async (name, o) => void cron.set(name, o.schedule), cancel: async (name) => cron.delete(name) },
 		log: { warn: (...a) => logged.push(a), error: (...a) => logged.push(a), info() {}, debug() {} },
 	};
@@ -556,4 +556,37 @@ test("post addresses, covers and dates", () => {
 	assert.equal(picture({ media_type: "VIDEO", media_url: "v.mp4", thumbnail_url: "t.jpg" }), "t.jpg");
 	assert.equal(picture({ media_type: "CAROUSEL_ALBUM", media_url: "a.jpg", children: { data: [{ media_type: "VIDEO", media_url: "v.mp4", thumbnail_url: "c.jpg" }] } }), "c.jpg");
 	assert.equal(picture({ media_type: "VIDEO", media_url: "v.mp4" }), undefined);
+});
+
+test("before the hidden list exists, the Instagram page opens and says so", async () => {
+	ctx.schema.getCollection = async () => null;
+	ctx.content.list = async () => { throw new Error("no such table"); };
+	const { list, feed, connected } = await status(ctx, config);
+	assert.deepEqual([list, feed, connected], [{ slug: "instagram_posts", fields: null }, [], false]);
+});
+
+test("the site can name the list itself, and every copy of the code uses that name", async () => {
+	const { collection } = await import("../src/feed.ts?another-copy");
+	useCollection("photos");
+	assert.equal(collection(), "photos");
+	assert.equal((await status(ctx, config)).list.slug, "photos");
+	useCollection("instagram_posts");
+});
+
+test("after someone deleted the whole list, disconnecting works and connecting brings the posts back", async () => {
+	await start();
+	const schema = ctx.schema.getCollection;
+	const files = media.size;
+	entries.clear();
+	ctx.schema.getCollection = async () => null;
+	ctx.content.delete = async () => { throw new Error("no such table"); };
+	assert.deepEqual(await disconnect(ctx, { removePhotos: true }), { ok: true, removed: 3 });
+	assert.deepEqual([files > 0, media.size, records.size], [true, 0, 0]);
+
+	ctx.schema.getCollection = schema;
+	await start();
+	entries.clear();
+	assert.equal((await connect(ctx, config, { token: TOKEN })).added, 0);
+	ctx.content.delete = async () => false;
+	assert.equal((await connect(ctx, config, { token: TOKEN, newList: true })).added, 3);
 });

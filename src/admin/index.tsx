@@ -6,7 +6,7 @@ import { Loader } from "@cloudflare/kumo/components/loader";
 import { Select } from "@cloudflare/kumo/components/select";
 import { apiFetch, parseApiResponse } from "emdash/plugin-utils";
 import { useEffect, useRef, useState } from "react";
-import { COLUMNS } from "./feed.ts";
+import { COLUMNS, FIELDS, LIST } from "../feed.ts";
 
 type Via = "instagram" | "facebook";
 
@@ -33,6 +33,8 @@ interface Post {
 	hidden: boolean;
 }
 interface Status {
+	/** Fields are null when the site does not have the list yet. */
+	list: { slug: string; fields: string[] | null };
 	connected: boolean;
 	via: Via;
 	username: string | null;
@@ -71,6 +73,20 @@ async function call<T>(route: string, body?: unknown): Promise<T> {
 		...(body !== undefined && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 	});
 	return parseApiResponse<T>(res, "The site did not answer. Try again.");
+}
+
+/** Makes the hidden list for the posts, or adds what it lacks. True: the list is new. */
+async function prepareList() {
+	const { slug, fields } = (await call<Status>("status")).list;
+	const post = async (path: string, body: unknown) =>
+		parseApiResponse(
+			await apiFetch(`${api()}/schema/collections${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+			"The list for the posts could not be created. Ask an administrator of the site to connect the account.",
+		);
+	if (!fields) await post("", { slug, ...LIST });
+	// One after the other, because each one changes the same table.
+	for (const field of FIELDS) if (!fields?.includes(field.slug)) await post(`/${slug}/fields`, field);
+	return !fields;
 }
 
 function signInUrl(via: Via, state?: string) {
@@ -232,7 +248,8 @@ function InstagramPage() {
 		setBusy(name);
 		setNote(null);
 		try {
-			const result = await call<Result>(name, body);
+			const newList = name === "connect" && (await prepareList());
+			const result = await call<Result>(name, newList ? { ...(body as object), newList } : body);
 			setChoice(null);
 			if (result.choose) return setChoice({ token: (body as { token: string }).token, accounts: result.choose });
 			setNote({ error: !result.ok, text: result.ok ? done(result) : (result.message ?? "Something went wrong. Try again.") });
@@ -302,7 +319,7 @@ function InstagramPage() {
 
 			{status && !status.connected && !choice && busy !== "connect" && (
 				<>
-					<p>Connect an Instagram account and its newest posts appear in the site's photo grid. New posts are added within the hour.</p>
+					<p>Connect an Instagram account and its newest posts appear in its Instagram feed. New posts are added within the hour.</p>
 					<p>The account has to be a Business or Creator account. You can switch for free in the Instagram app, under Settings, Account type and tools.</p>
 					<div style={row}>
 						<Button variant="primary" onClick={() => startSignIn("facebook")}>Connect with Facebook</Button>
@@ -398,7 +415,7 @@ function InstagramPage() {
 							}}
 							onError={fail}
 						/>
-						<p>To show the feed on a page, add the section Instagram feed. In a text, or in a Content Block widget, type / and choose Instagram feed.</p>
+						<p>To show the feed, type / in a text or in a Content Block widget and choose Instagram feed.</p>
 					</div>
 					<div style={{ ...stack, gap: 12, width: "100%", marginTop: 12 }}>
 						<h2 style={{ fontSize: 18, fontWeight: 600 }}>Posts</h2>

@@ -1,5 +1,5 @@
 /** The pop-up a post opens in. Loaded once per page, whatever the number of feeds. */
-import type { Shown } from "./feed.ts";
+import type { Shown } from "../feed.ts";
 
 const WORDS = {
 	en: { close: "Close", next: "Next post", previous: "Previous post", forward: "Next photo", back: "Previous photo", view: "View on Instagram", watch: "Watch on Instagram", post: "Instagram post" },
