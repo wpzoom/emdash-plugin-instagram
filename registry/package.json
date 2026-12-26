@@ -1,6 +1,6 @@
 {
 	"name": "emdash-plugin-instagram-feed",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "The version of the Instagram feed for plugins.emdashcms.com. It runs in EmDash's sandbox.",
 	"private": true,
 	"license": "MIT",

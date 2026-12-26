@@ -18,7 +18,19 @@
 		"faq": { "file": "listing/faq.md" },
 		"security": { "file": "listing/security.md" }
 	},
-	"release": { "requires": { "env:emdash": ">=1.8.0" } },
+	"release": {
+		"requires": { "env:emdash": ">=1.8.0" },
+		// The registry shows the images of the newest release, so a new one needs a new version.
+		"artifacts": {
+			"icon": { "file": "./listing/icon.png" },
+			"screenshots": [
+				{ "file": "./listing/screenshots/feed.png" },
+				{ "file": "./listing/screenshots/connect.png" },
+				{ "file": "./listing/screenshots/add-to-page.png" },
+				{ "file": "./listing/screenshots/editor-preview.png" }
+			]
+		}
+	},
 
 	// Site owners agree to these when they install. Changing any of them needs a new version.
 	"capabilities": ["network:request", "media:write", "admin.editor-draft:read", "admin.editor-draft:patch"],
