@@ -1,0 +1,11 @@
+---
+import Feed from "./Feed.astro";
+
+/** The "Instagram feed" block inside a text or a text widget. */
+interface Props {
+	node: { columns?: string | null; posts?: number | null; button?: string | null; more?: string | null };
+}
+const { columns, posts, button, more } = Astro.props.node;
+---
+
+<Feed columns={columns} posts={posts} button={button} more={more} />

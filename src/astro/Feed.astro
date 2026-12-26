@@ -1,0 +1,137 @@
+---
+import { getEmDashCollection, getPluginSetting, getSiteSettings, sanitizeHref } from "emdash";
+import { Image } from "emdash/ui";
+import { COLLECTION, firstOnPage, newestFirst, opens, pick, type Shown, type Slide } from "./feed.ts";
+
+/** The posts in a grid. Without props it follows the settings on the Instagram page. */
+interface Props {
+	columns?: number | string | null;
+	posts?: number | string | null;
+	/** Text of a button to the account. No text, no button. */
+	button?: string | null;
+	/** Text of a button that shows the next posts. No text, no button. */
+	more?: string | null;
+	/** The site's own class for that button. */
+	moreClass?: string;
+}
+const { button, moreClass } = Astro.props;
+const more = Astro.props.more?.trim();
+const setting = (key: string) => getPluginSetting("instagram", key);
+const columns = pick("columns", Astro.props.columns, await setting("columns"));
+const limit = pick("posts", Astro.props.posts, await setting("posts"));
+const popup = opens(await setting("click")) === "popup";
+// The connected account, or before there is one the address in the site's own settings.
+const username = await setting("username");
+const account = username ? `https://www.instagram.com/${username}/` : button && (await getSiteSettings()).social?.instagram;
+
+const { entries, cacheHint } = await getEmDashCollection(COLLECTION, { limit: 100 });
+if (Astro.cache?.enabled) Astro.cache.set(cacheHint);
+const posts = entries
+	.map(({ id, data }) => ({ ...data, id, slides: (Array.isArray(data.slides) && data.slides.length ? data.slides : [{ photo: data.photo }]) as Slide[] }))
+	.sort(newestFirst)
+	.slice(0, more ? undefined : limit);
+const sizes = `auto, (min-width: 1200px) ${Math.round(1200 / columns)}px, ${Math.round(100 / columns)}vw`;
+
+const address = (key?: string) => (key ? (Astro.locals.emdash?.getPublicMediaUrl?.(key) ?? `/_emdash/api/media/file/${encodeURIComponent(key)}`) : "");
+const shown: Shown[] = posts
+	.filter((p) => popup && p.link && firstOnPage(Astro.request, p.id))
+	.map((p) => ({
+		id: p.id,
+		link: sanitizeHref(p.link),
+		caption: p.caption ?? p.title,
+		slides: p.slides.map(({ photo, video }) => ({ src: photo.src ?? address(photo.meta?.storageKey), width: photo.width, height: photo.height, video: video && address(video.storageKey) })),
+	}));
+---
+
+<div class="instagram-feed" data-account={username}>
+	<ul class="instagram-feed__posts" style={`--columns:${columns}`}>
+		{
+			posts.map((p, i) => (
+				<li class="instagram-feed__post" hidden={i >= limit}>
+					{p.link ? (
+						<a href={sanitizeHref(p.link)} target="_blank" rel="noopener noreferrer" aria-label={p.title} aria-haspopup={popup ? "dialog" : undefined} data-instagram-post={popup ? p.id : undefined}>
+							<Image image={p.photo} alt="" sizes={sizes} />
+							{(p.slides.length > 1 || p.slides[0].video !== undefined) && (
+								<svg class="instagram-feed__kind" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+									<path d={p.slides.length > 1 ? "M3 7h14v14H3zM7 3h14v14h-2V5H7z" : "M7 4v16l13-8z"} />
+								</svg>
+							)}
+						</a>
+					) : (
+						<Image image={p.photo} alt={p.title} sizes={sizes} />
+					)}
+				</li>
+			))
+		}
+	</ul>
+	{more && posts.length > limit && <button type="button" class:list={["instagram-feed__more", moreClass]} data-step={limit}>{more}</button>}
+	{button && account && <a class="instagram-feed__button" href={sanitizeHref(account)} target="_blank" rel="noopener noreferrer">{button}</a>}
+	{shown.length > 0 && <script is:inline type="application/json" class="instagram-feed__data" set:html={JSON.stringify(shown).replaceAll("<", "\\u003c")} />}
+</div>
+
+<script>
+	import "./lightbox.ts";
+	import "./more.ts";
+</script>
+
+{/* Two classes each, so a site's own rules for lists, links and images in text do not get in. */}
+<style is:global>
+	.instagram-feed .instagram-feed__posts { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+	.instagram-feed .instagram-feed__post { margin: 0; padding: 0; }
+	.instagram-feed .instagram-feed__post::before { content: none; }
+	.instagram-feed .instagram-feed__post[hidden] { display: none; }
+	.instagram-feed .instagram-feed__post a { position: relative; display: block; }
+	.instagram-feed .instagram-feed__post img { display: block; width: 100%; height: auto; margin: 0; aspect-ratio: 1; object-fit: cover; transition: opacity .2s; }
+	.instagram-feed .instagram-feed__post a:hover img { opacity: .85; }
+	.instagram-feed .instagram-feed__kind { position: absolute; top: 6%; right: 6%; width: clamp(12px, 9%, 22px); height: auto; color: #fff; filter: drop-shadow(0 0 2px rgb(0 0 0 / .6)); pointer-events: none; }
+	.instagram-feed .instagram-feed__more { display: block; width: fit-content; margin: 30px auto 0; cursor: pointer; }
+	/* Easy to overrule with the site's own class. */
+	:where(.instagram-feed__more) { padding: 10px 22px; border: 1px solid currentColor; background: none; color: inherit; font: inherit; }
+	.instagram-feed .instagram-feed__button { display: block; width: fit-content; margin: 20px auto 0; padding: 7px 14px; border-radius: 2px; background: #3897f0; color: #fff; font-size: 14px; line-height: 1.4; text-decoration: none; }
+
+	html:has(.instagram-lightbox[open]) { overflow: hidden; }
+	.instagram-lightbox { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: none; color: #111; font-size: 15px; line-height: 1.5; text-align: left; outline: none; }
+	.instagram-lightbox[open] { display: grid; place-items: center; }
+	.instagram-lightbox::backdrop { background: rgb(0 0 0 / .85); }
+	.instagram-lightbox .instagram-lightbox__box { --tall: min(86dvh, 860px); --wide: min(calc(var(--tall) * var(--ratio)), calc(100vw - 500px)); display: grid; grid-template-columns: var(--wide) 340px; height: min(var(--tall), max(420px, calc(var(--wide) / var(--ratio)))); background: #fff; overflow: hidden; }
+	.instagram-lightbox .instagram-lightbox__media { position: relative; min-width: 0; min-height: 0; background: #000; }
+	.instagram-lightbox .instagram-lightbox__strip { display: flex; height: 100%; margin: 0; padding: 0; list-style: none; overflow: auto hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior: contain; }
+	.instagram-lightbox .instagram-lightbox__strip::-webkit-scrollbar { display: none; }
+	.instagram-lightbox .instagram-lightbox__strip li { flex: 0 0 100%; min-width: 0; height: 100%; margin: 0; padding: 0; scroll-snap-align: start; scroll-snap-stop: always; }
+	.instagram-lightbox .instagram-lightbox__strip li::before { content: none; }
+	.instagram-lightbox .instagram-lightbox__strip :is(img, video) { display: block; width: 100%; height: 100%; max-width: none; margin: 0; object-fit: contain; }
+	.instagram-lightbox .instagram-lightbox__watch { position: relative; display: block; height: 100%; color: #fff; }
+	.instagram-lightbox .instagram-lightbox__watch svg { position: absolute; inset: 0; width: 64px; height: 64px; margin: auto; filter: drop-shadow(0 0 6px rgb(0 0 0 / .6)); }
+	.instagram-lightbox .instagram-lightbox__text { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 24px; overflow: auto; overscroll-behavior: contain; }
+	.instagram-lightbox .instagram-lightbox__account { color: #111; font-weight: 600; text-decoration: none; }
+	.instagram-lightbox .instagram-lightbox__caption { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+	.instagram-lightbox .instagram-lightbox__view { color: #0a66c2; }
+	.instagram-lightbox a:hover { text-decoration: underline; }
+	.instagram-lightbox button { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: rgb(0 0 0 / .45); color: #fff; cursor: pointer; }
+	.instagram-lightbox button:hover { background: rgb(0 0 0 / .7); }
+	.instagram-lightbox button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+	.instagram-lightbox button[hidden] { display: none; }
+	.instagram-lightbox button:disabled { opacity: .3; cursor: default; }
+	.instagram-lightbox .instagram-lightbox__close { top: 14px; right: 14px; }
+	.instagram-lightbox :is(.instagram-lightbox__previous, .instagram-lightbox__next) { top: calc(50% - 22px); }
+	.instagram-lightbox .instagram-lightbox__previous { left: 14px; }
+	.instagram-lightbox .instagram-lightbox__next { right: 14px; }
+	.instagram-lightbox :is(.instagram-lightbox__back, .instagram-lightbox__forward) { top: calc(50% - 17px); width: 34px; height: 34px; }
+	.instagram-lightbox .instagram-lightbox__back { left: 10px; }
+	.instagram-lightbox .instagram-lightbox__forward { right: 10px; }
+	.instagram-lightbox :is(.instagram-lightbox__previous, .instagram-lightbox__back) svg { transform: scaleX(-1); }
+	.instagram-lightbox .instagram-lightbox__dots { position: absolute; inset: auto 0 14px; display: flex; justify-content: center; gap: 5px; pointer-events: none; }
+	.instagram-lightbox .instagram-lightbox__dots span { width: 6px; height: 6px; border-radius: 50%; background: rgb(255 255 255 / .5); box-shadow: 0 0 2px rgb(0 0 0 / .5); }
+	.instagram-lightbox .instagram-lightbox__dots [data-on] { background: #fff; }
+
+	@media (max-width: 860px) {
+		.instagram-lightbox[open] { place-items: stretch; }
+		.instagram-lightbox .instagram-lightbox__box { display: block; width: 100%; height: 100%; overflow: auto; }
+		.instagram-lightbox .instagram-lightbox__media { width: 100%; height: min(calc(100vw / var(--ratio)), calc(100dvh - 190px)); margin-top: 64px; }
+		.instagram-lightbox .instagram-lightbox__text { padding: 18px 20px 30px; overflow: visible; }
+		.instagram-lightbox :is(.instagram-lightbox__close, .instagram-lightbox__previous, .instagram-lightbox__next) { top: 10px; background: #111; }
+		.instagram-lightbox .instagram-lightbox__close { right: 12px; }
+		.instagram-lightbox .instagram-lightbox__previous { left: 12px; }
+		.instagram-lightbox .instagram-lightbox__next { left: 64px; right: auto; }
+	}
+</style>
