@@ -8,6 +8,10 @@ export const KEEP = 12;
 const PER_RUN = 3;
 /** Longer than EmDash lets a run last. */
 const LOCK_FOR = 60_000;
+/** Three photos that never arrive still leave the run time to say so. */
+const PHOTO_FOR = 7_000;
+/** What fits in a run that does nothing else. */
+const DELETES = 20;
 const DAY = 86_400_000;
 
 export interface Post {
@@ -57,18 +61,34 @@ const setState = (ctx: Ctx, state: State) => ctx.kv.set("state", state);
 const reason = (error: unknown) => (error instanceof Error ? error.message : "unknown");
 
 async function copy(ctx: Ctx, src: string, code: string) {
-	const res = await ctx.http.fetch(src);
+	// The sandbox's fetch cannot be aborted, so this stops waiting for it.
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error("the photo's server took too long")), PHOTO_FOR);
+	});
+	const res = await Promise.race([ctx.http.fetch(src), late]).finally(() => clearTimeout(timer));
 	const type = res.headers.get("content-type")?.split(";")[0] ?? "";
 	if (!res.ok || !/^image\/(jpeg|png|webp|avif|gif)$/.test(type)) throw new Error(`the photo's server answered ${res.status} ${type}`);
 	const { mediaId, storageKey } = await ctx.media.upload(`instagram-${code}.${type.slice(6).replace("jpeg", "jpg")}`, type, await res.arrayBuffer());
 	return { media: mediaId, file: storageKey };
 }
 
-/** Deletes a few of the photos that are no longer in the feed. */
+/** Deletes a few of the photos that are no longer in the feed. False: one could not be deleted, so the rest waits. */
 async function sweep(ctx: Ctx, state: State, count: number) {
-	const now = state.trash.splice(0, count);
-	for (const id of now) await ctx.media.delete(id);
+	for (let n = 0; n < count && state.trash.length; n++) {
+		try {
+			await ctx.media.delete(state.trash[0]);
+		} catch (error) {
+			ctx.log.warn("An old photo could not be deleted yet", { reason: reason(error) });
+			return false;
+		}
+		state.trash.shift();
+	}
+	return true;
 }
+
+/** Goes on in a new run. Each has its own name, because EmDash removes a finished job by its name. */
+const goOn = (ctx: Ctx) => ctx.cron.schedule(`more-${Date.now()}`, { schedule: new Date(Date.now() + 5000).toISOString() });
 
 async function pull(ctx: Ctx, state: State, token: string) {
 	state.left = false;
@@ -91,7 +111,10 @@ async function pull(ctx: Ctx, state: State, token: string) {
 
 	const missing = live.filter((p) => !posts.has(p.code));
 	const before = new Set(state.failed);
-	missing.sort((a, b) => Number(before.has(a.code)) - Number(before.has(b.code)));
+	// New posts first, then the one that failed longest ago.
+	missing.sort((a, b) => state.failed.indexOf(a.code) - state.failed.indexOf(b.code));
+	let copied = false;
+	let swept = true;
 	const tried = missing.splice(0, PER_RUN);
 	state.failed = state.failed.filter((code) => missing.some((p) => p.code === code));
 	for (const { src, ...post } of tried) {
@@ -100,6 +123,7 @@ async function pull(ctx: Ctx, state: State, token: string) {
 			// Saved one by one: a run can be stopped at any moment, and a photo nobody remembers would stay for good.
 			state.posts = [...posts.values()];
 			await setState(ctx, state);
+			copied = true;
 		} catch (error) {
 			state.failed.push(post.code);
 			ctx.log.warn("A photo could not be copied", { post: post.code, reason: reason(error) });
@@ -112,10 +136,10 @@ async function pull(ctx: Ctx, state: State, token: string) {
 	if (state.trash.length) {
 		// Out of the feed first, then deleted.
 		await setState(ctx, state);
-		await sweep(ctx, state, PER_RUN);
+		swept = await sweep(ctx, state, PER_RUN);
 	}
-	// Photos that failed before wait for the next hour.
-	state.left = state.trash.length > 0 || missing.some((p) => !before.has(p.code));
+	// Photos that failed before wait for the next hour, unless copying works again.
+	state.left = (swept && state.trash.length > 0) || missing.some((p) => copied || !before.has(p.code));
 }
 
 async function run(ctx: Ctx, state: State, token: string): Promise<Result> {
@@ -145,8 +169,7 @@ async function run(ctx: Ctx, state: State, token: string): Promise<Result> {
 		state.left = false;
 	}
 	await setState(ctx, state);
-	// Each time under a new name, because EmDash removes a finished job by its name.
-	if (state.left) await ctx.cron.schedule(`more-${now}`, { schedule: new Date(now + 5000).toISOString() });
+	if (state.left) await goOn(ctx);
 	return { state };
 }
 
@@ -156,10 +179,29 @@ async function alone(ctx: Ctx, work: (state: State) => Promise<Result>): Promise
 	return (await locked(ctx, async () => work(await getState(ctx)), LOCK_FOR)) ?? { state: await getState(ctx), error: BUSY };
 }
 
+/** Deletes what is left of a feed that is gone. */
+async function tidy(ctx: Ctx, state: State): Promise<Result> {
+	if (!state.trash.length) return { state };
+	const swept = await sweep(ctx, state, DELETES);
+	await setState(ctx, state);
+	if (swept && state.trash.length) await goOn(ctx);
+	return { state };
+}
+
 export const sync = (ctx: Ctx) =>
 	alone(ctx, async (state) => {
-		const token = await ctx.settings.get<string>("token");
-		return token && state.account ? run(ctx, state, token) : { state };
+		if (!state.account) return tidy(ctx, state);
+		let token: string | null | undefined;
+		try {
+			token = await ctx.settings.get<string>("token");
+		} catch (error) {
+			// The site has another EMDASH_ENCRYPTION_KEY than when the token was stored.
+			ctx.log.error("The token could not be read", { reason: reason(error) });
+			Object.assign(state, { problem: "reconnect", message: "The stored connection can no longer be read. Connect the account again.", lastTry: Date.now(), left: false } satisfies Partial<State>);
+			await setState(ctx, state);
+			return { state };
+		}
+		return token ? run(ctx, state, token) : { state };
 	});
 
 export async function runScheduled(ctx: Ctx) {
@@ -176,7 +218,15 @@ export const tokenIn = (text: unknown) => {
 	return /^[\w.-]{20,2000}$/.test(token) ? token : null;
 };
 
+const isSame = (a: Account, b?: Account) => a.id === b?.id || a.username === b?.username;
+
 async function use(ctx: Ctx, state: State, token: string, account: Account) {
+	// The photos of another account are not this one's.
+	if (!isSame(account, state.account)) {
+		state.trash.push(...state.posts.map((p) => p.media));
+		state.posts = [];
+		state.failed = [];
+	}
 	state.account = { id: account.id, username: account.username };
 	state.choose = undefined;
 	// The token is new, so it cannot be renewed yet.
@@ -209,7 +259,7 @@ export const connect = (ctx: Ctx, input: unknown) =>
 		} catch {
 			return { state, error: "The token cannot be stored safely: this site has no EMDASH_ENCRYPTION_KEY." };
 		}
-		const same = found.find((a) => a.username === state.account?.username);
+		const same = found.find((a) => isSame(a, state.account));
 		if (same || found.length === 1) return use(ctx, state, token, same ?? found[0]);
 		state.account = undefined;
 		state.choose = found;
@@ -231,7 +281,5 @@ export const disconnect = (ctx: Ctx) =>
 		await ctx.settings.delete("token");
 		const empty: State = { posts: [], trash: [...state.trash, ...state.posts.map((p) => p.media)], failed: [] };
 		await setState(ctx, empty);
-		await sweep(ctx, empty, KEEP);
-		await setState(ctx, empty);
-		return { state: empty };
+		return tidy(ctx, empty);
 	});

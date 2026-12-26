@@ -1,7 +1,8 @@
 // The built plugin in EmDash's sandbox, against a stand-in for Instagram.
 import { createPluginRuntimeTestHost, type PluginRuntimeTestHost } from "@emdash-cms/plugin-test";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { sync, tokenIn, type Ctx, type State } from "../src/feed.ts";
+import { disconnect, sync, tokenIn, type Ctx, type State } from "../src/feed.ts";
+import plugin from "../src/plugin.ts";
 
 const TOKEN = "IGTESTtoken0123456789abcdef";
 const FB = "EAATESTtoken0123456789abcdef";
@@ -168,6 +169,18 @@ test("with several accounts behind a Facebook login the owner chooses one", asyn
 	expect(await captions()).toEqual(["Post 1"]);
 });
 
+test("another account does not show the photos of the one before", async () => {
+	await connected();
+	const before = (await state()).posts;
+	await answer("https://graph.instagram.com/me/media", { fields: FIELDS, limit: "12", access_token: TOKEN }, { error: { code: 190 } }, 400);
+	await host.admin.act(PAGE, "sync");
+	await me({ user_id: "2", username: "shop" });
+	await list([]);
+	expect(text(await connect())).toContain("Connected to @shop");
+	expect((await state()).posts).toEqual([]);
+	for (const { media } of before) expect((await host.inspect.media(media)).success).toBe(false);
+});
+
 test("disconnecting deletes the token, the photos and the hourly check", async () => {
 	await connected();
 	const [{ media }] = (await state()).posts;
@@ -195,22 +208,126 @@ test("the editor button adds the feed after what is on the page", async () => {
 	expect(operation.value).toHaveLength(2);
 });
 
-test("the fullest run stays under Cloudflare's 30 calls", async () => {
-	let calls = 0;
-	const known = Array.from({ length: 12 }, (_, i) => ({ code: `old${i}`, link: "", caption: "", timestamp: i, video: false, media: `m${i}`, file: `${i}.jpg` }));
-	const kv = new Map<string, unknown>([["state", { account: { id: "1", username: "salon" }, posts: known, trash: [], failed: [] }]]);
-	const count = <T extends object>(target: T): T => new Proxy(target, { get: (t, key) => (...args: unknown[]) => (calls++, (t as Record<PropertyKey, (...a: unknown[]) => unknown>)[key](...args)) });
+/** The parts of EmDash the plugin uses, for what the real ones cannot be made to do. */
+function standIn(state: Partial<State>, photoAnswer: (n: number) => Promise<Response> | Response = () => new Response("x", { headers: { "content-type": "image/jpeg" } })) {
+	const kv = new Map<string, unknown>([["state", { account: { id: "1", username: "salon" }, posts: [], trash: [], failed: [], renewed: Date.now(), ...state }]]);
+	const seen = { calls: 0, asked: [] as number[], deleted: [] as string[], jobs: [] as Array<{ schedule: string }>, broken: "", locked: false };
+	const count = <T extends object>(target: T): T => new Proxy(target, { get: (t, key) => (...args: unknown[]) => (seen.calls++, (t as Record<PropertyKey, (...a: unknown[]) => unknown>)[key](...args)) });
 	const ctx = {
-		kv: count({ get: async (key: string) => structuredClone(kv.get(key)), set: async (key: string, value: unknown) => kv.set(key, structuredClone(value)), getVersioned: async () => null, compareAndSet: async () => ({ applied: true, revision: "r" }), compareAndDelete: async () => ({}) }),
-		settings: count({ get: async () => TOKEN, set: async () => {} }),
-		cron: count({ schedule: async () => {} }),
-		media: count({ upload: async () => ({ mediaId: "new", storageKey: "new.jpg" }), delete: async () => true }),
-		http: count({ fetch: async (url: string) => (url.includes("refresh") ? Response.json({ access_token: `${TOKEN}new` }) : url.includes("graph") ? Response.json({ data: posts(12, 1) }) : new Response("x", { headers: { "content-type": "image/jpeg" } })) }),
+		kv: count({
+			get: async (key: string) => structuredClone(kv.get(key)),
+			set: async (key: string, value: unknown) => kv.set(key, structuredClone(value)),
+			getVersioned: async () => (seen.locked ? { value: Date.now() + MINUTE, revision: "r" } : null),
+			compareAndSet: async () => ({ applied: true, revision: "r" }),
+			compareAndDelete: async () => ({}),
+		}),
+		settings: count({
+			get: async () => {
+				if (seen.broken === "token") throw new Error("cannot be decrypted");
+				return TOKEN;
+			},
+			set: async () => {},
+			delete: async () => {},
+		}),
+		cron: count({ schedule: async (_name: string, job: { schedule: string }) => seen.jobs.push(job), cancel: async () => {} }),
+		media: count({
+			upload: async (name: string) => ({ mediaId: name, storageKey: name }),
+			delete: async (id: string) => {
+				if (seen.broken === id) throw new Error("storage is down");
+				return seen.deleted.push(id);
+			},
+		}),
+		http: count({
+			fetch: async (url: string) => {
+				if (url.includes("refresh")) return Response.json({ access_token: `${TOKEN}new` });
+				if (url.includes("graph")) return Response.json({ data: posts(12, 1) });
+				const n = Number(url.match(/(\d+)\.jpg/)![1]);
+				seen.asked.push(n);
+				return photoAnswer(n);
+			},
+		}),
 		log: { warn() {}, error() {} },
 	};
-	const { state } = await sync(ctx as unknown as Ctx);
+	return { ctx: ctx as unknown as Ctx, seen, saved: () => kv.get("state") as State };
+}
+const old = (count: number) => Array.from({ length: count }, (_, i) => ({ code: `old${i}`, link: "", caption: "", timestamp: i, video: false, media: `m${i}`, file: `${i}.jpg` }));
+
+test("the fullest run stays under Cloudflare's 30 calls", async () => {
+	const { ctx, seen } = standIn({ posts: old(12), renewed: 0 });
+	const { state } = await sync(ctx);
 	expect(state.left).toBe(true);
 	expect(state.posts).toHaveLength(3);
 	expect(state.trash).toHaveLength(9);
-	expect(calls).toBeLessThanOrEqual(25);
+	expect(seen.calls).toBeLessThanOrEqual(25);
+});
+
+test("the next run is planned from the end of this one", async () => {
+	const { ctx, seen } = standIn({}, async () => {
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		return new Response("x", { headers: { "content-type": "image/jpeg" } });
+	});
+	await sync(ctx);
+	expect(Date.parse(seen.jobs[0].schedule) - Date.now()).toBeGreaterThan(4500);
+});
+
+test("posts that failed take turns, and all are tried again once copying works", async () => {
+	let works = (_n: number) => false;
+	const { ctx, seen, saved } = standIn({}, (n) => new Response("x", { status: works(n) ? 200 : 500, headers: { "content-type": "image/jpeg" } }));
+	for (let i = 0; i < 4; i++) await sync(ctx);
+	expect(seen.asked).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+	expect(saved().left).toBe(false);
+	works = (n) => n < 10;
+	await sync(ctx);
+	expect(saved().left).toBe(false);
+	await sync(ctx);
+	expect(saved().left).toBe(true);
+	for (let i = 0; i < 6 && saved().left; i++) await sync(ctx);
+	expect(saved().posts).toHaveLength(9);
+	expect(saved().left).toBe(false);
+});
+
+test("a photo that never arrives does not hold up the others", { timeout: 15_000 }, async () => {
+	const { ctx, saved } = standIn({}, (n) => (n === 12 ? new Promise<Response>(() => {}) : new Response("x", { headers: { "content-type": "image/jpeg" } })));
+	await sync(ctx);
+	expect(saved().failed).toEqual([code(12)]);
+	expect(saved().posts.map((p) => p.code)).toEqual([code(11), code(10)]);
+});
+
+test("a photo that cannot be deleted is not forgotten", async () => {
+	const { ctx, seen, saved } = standIn({ trash: ["a", "b", "c"] });
+	seen.broken = "b";
+	await sync(ctx);
+	expect([seen.deleted, saved().trash, saved().problem]).toEqual([["a"], ["b", "c"], undefined]);
+	seen.broken = "";
+	await sync(ctx);
+	expect(saved().trash).toEqual([]);
+});
+
+test("a token that cannot be read asks for a new one", async () => {
+	const { ctx, seen, saved } = standIn({ posts: old(2) });
+	seen.broken = "token";
+	expect((await sync(ctx)).state.problem).toBe("reconnect");
+	expect(saved().posts).toHaveLength(2);
+});
+
+test("disconnecting deletes every photo, in as many runs as it takes", async () => {
+	const { ctx, seen, saved } = standIn({ posts: old(12), trash: old(12).map((p) => `t${p.media}`) });
+	await disconnect(ctx);
+	expect(seen.calls).toBeLessThanOrEqual(30);
+	expect(seen.jobs).toHaveLength(1);
+	await sync(ctx);
+	expect(new Set(seen.deleted).size).toBe(24);
+	expect(saved().trash).toEqual([]);
+});
+
+test("uninstalling waits for a running update, and deletes the photos", { timeout: 15_000 }, async () => {
+	const { ctx, seen } = standIn({ posts: old(12) });
+	const hook = (plugin.hooks as unknown as Record<string, (event: unknown, ctx: unknown) => Promise<void>>)["plugin:uninstall"];
+	seen.locked = true;
+	await hook({ deleteData: false }, ctx);
+	expect(seen.calls).toBe(0);
+	setTimeout(() => (seen.locked = false), 1000);
+	await hook({ deleteData: true }, ctx);
+	expect(seen.deleted).toHaveLength(12);
+	expect(seen.calls).toBeLessThanOrEqual(30);
 });

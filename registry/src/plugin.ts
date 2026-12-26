@@ -16,7 +16,9 @@ const plugin: SandboxedPlugin = {
 			},
 		},
 		"plugin:uninstall": async (event, ctx) => {
-			if (event.deleteData) await disconnect(ctx as unknown as Ctx);
+			if (!event.deleteData) return;
+			// An update may be running. There is no later chance to delete the photos, so wait for it.
+			for (let tries = 0; (await disconnect(ctx as unknown as Ctx)).error && tries < 3; tries++) await new Promise((resolve) => setTimeout(resolve, 5000));
 		},
 	},
 	routes: {
