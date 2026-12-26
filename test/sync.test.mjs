@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { newestFirst, pick, useCollection } from "../src/feed.ts";
-import { connect, disconnect, forget, hide, picture, position, runScheduled, save, shortcode, status, sync } from "../src/sync.ts";
+import { picture, shortcode } from "../src/instagram.ts";
+import { connect, disconnect, forget, hide, position, runScheduled, save, status, sync } from "../src/sync.ts";
 
 const config = { keep: 5 };
 const TOKEN = "IGTESTtoken0123456789abcdef";

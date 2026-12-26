@@ -58,7 +58,7 @@ Every prop is optional. Without `columns` and `posts` the feed follows the Insta
 
 ## What it connects to
 
-EmDash's one-click registry takes sandboxed plugins only. This one is a native plugin, installed with npm, because it brings its own admin page and feed. Native plugins run with the same access as the site itself.
+EmDash's one-click registry takes sandboxed plugins only. This one is a native plugin, installed with npm, because it brings its own admin page and feed. A simpler version for the registry is in the `registry` folder. Native plugins run with the same access as the site itself.
 
 | Host | Why |
 | --- | --- |

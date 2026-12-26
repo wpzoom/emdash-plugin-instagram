@@ -22,4 +22,15 @@ A native EmDash plugin, published as the npm package `emdash-plugin-instagram`. 
 2. `npm pack`, and test the file in a fresh site.
 3. Commit on `main`, then stop. Pavel pushes and runs `npm publish`.
 
-The registry at plugins.emdashcms.com takes sandboxed plugins only, so this package cannot be listed there. A version for it would be a separate, simpler plugin.
+## The registry version
+
+plugins.emdashcms.com takes sandboxed plugins only, so `registry/` holds a simpler plugin for it, "Instagram Feed", with its own `package.json`, version and lockfile. It is not part of the npm package.
+
+- `src/instagram.ts` is shared by both. After a change there, run the tests of both.
+- In `registry/`: `npm install`, then `npm run validate`, `npm run typecheck`, `npm test` and `npm run bundle`. The tests run the built plugin in EmDash's sandbox.
+- One run may make 30 calls on Cloudflare. That is why it copies 3 photos at a time and goes on in a scheduled job. A test counts the calls.
+- An installed plugin's id is not `instagram-feed`, so addresses use `ctx.plugin.id`.
+- The feed is an isolated HTML block (`src/embed.ts`), because a sandboxed plugin cannot bring its own block. The code is copied into the page, so a change to it reaches only feeds added later. The `photo` address must keep working for the old ones.
+- `astro dev` refuses the photos (403 for requests from an isolated frame). Check the feed on a built site: `astro build`, then `node dist/server/entry.mjs`.
+- To try it in a fresh Node site: install the file from `npm pack`, then set `sandboxed: [plugin]` and `sandboxRunner: "@emdash-cms/sandbox-workerd/sandbox"` in the `emdash()` options.
+- Release: set the same new version in `package.json`, commit and stop. Pavel runs `npm run login -- <handle>` once and `npm run release`. `publisher` in `emdash-plugin.jsonc` has to be the handle he signs in with, and the first release fixes it.

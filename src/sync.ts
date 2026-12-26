@@ -1,19 +1,11 @@
 import type { PluginContext, StorageCollection } from "emdash";
+import { accountsOf, InstagramError, isFacebook, locked, newest, picture, renewed, RENEW_AFTER, REQUEST_FOR, shortcode, type Account, type Media } from "./instagram.ts";
 import { collection, isOthers, newestFirst, othersMessage, opens, pick, type Slide } from "./feed.ts";
 
-const INSTAGRAM = "https://graph.instagram.com";
-const FACEBOOK = "https://graph.facebook.com/v21.0";
-/** Only the owner of the Facebook app can renew its tokens, so wpzoom.com does it, as for the WordPress plugin. */
-const FACEBOOK_RENEW = "https://www.wpzoom.com/graph-auth/";
-const FIELDS = "id,media_type,media_url,thumbnail_url,permalink,caption,timestamp,children{media_type,media_url,thumbnail_url}";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** Both kinds of token last 60 days. */
-const RENEW_AFTER = 7 * DAY;
 /** A run stops starting on posts well before its lock ends, so two runs never overlap. */
 const RUN_FOR = 5 * 60_000;
-const LOCK_FOR = 10 * 60_000;
-const REQUEST_FOR = 30_000;
 /** When someone is waiting: the Instagram page asks again until everything is copied. */
 export const SHORT_RUN = 40_000;
 /** All photos and videos of one post together. */
@@ -46,17 +38,6 @@ interface Post {
 	files?: string[];
 }
 
-export interface Account {
-	id: string;
-	username: string;
-	name?: string;
-	/** Address of the profile picture. It expires, so it is for choosing an account only. */
-	picture?: string;
-}
-
-/** Facebook's tokens all start with these letters, and Instagram's never do. */
-const isFacebook = (token: string) => token.startsWith("EAA");
-
 interface State {
 	lastSync?: number;
 	lastTry?: number;
@@ -77,72 +58,6 @@ export interface Ctx extends Pick<PluginContext, "kv" | "settings" | "log" | "cr
 	storage: { posts: StorageCollection<Post> };
 }
 
-interface Media {
-	id: string;
-	media_type?: string;
-	media_url?: string;
-	thumbnail_url?: string;
-	permalink?: string;
-	caption?: string;
-	timestamp?: string;
-	children?: { data?: Media[] };
-}
-
-class InstagramError extends Error {
-	reconnect: boolean;
-	constructor(message: string, reconnect = false) {
-		super(message);
-		this.reconnect = reconnect;
-	}
-}
-
-/** Error messages never carry the address, because the token is part of it. */
-async function api<T>(ctx: Ctx, address: string, token: string, params: Record<string, string>): Promise<T> {
-	const facebook = isFacebook(token);
-	const who = facebook ? "Facebook" : "Instagram";
-	const query = new URLSearchParams({ ...params, access_token: token }).toString();
-	const signal = AbortSignal.timeout(REQUEST_FOR);
-	let res: Response;
-	try {
-		// wpzoom.com takes the token in the body, which keeps it out of addresses and logs.
-		res = await (address === FACEBOOK_RENEW
-			? ctx.http.fetch(address, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: query, signal })
-			: ctx.http.fetch(`${address}?${query}`, { signal }));
-	} catch {
-		throw new InstagramError(`${who} could not be reached.`);
-	}
-	const body = (await res.json().catch(() => null)) as (T & { error?: { code?: number; error_subcode?: number } }) | null;
-	if (res.ok && body && !body.error) return body;
-	const { code = 0, error_subcode } = body?.error ?? {};
-	// 190: the token expired or was withdrawn. The others are Facebook's for a login that ended,
-	// a permission that was taken away, and an account no longer linked to the Page.
-	const refused = code === 190 || (facebook && (code === 102 || code === 10 || (code >= 200 && code < 300) || (code === 100 && error_subcode === 33)));
-	if (refused) throw new InstagramError(`${who} no longer accepts the connection. Connect the account again.`, true);
-	throw new InstagramError(`${who} answered with an error (${code || res.status}).`);
-}
-
-/** The Instagram accounts a token gives access to: its own, or those linked to the person's Facebook Pages. */
-async function accountsOf(ctx: Ctx, token: string): Promise<Account[]> {
-	if (!isFacebook(token)) {
-		const me = await api<{ user_id?: string; id?: string; username?: string }>(ctx, `${INSTAGRAM}/me`, token, { fields: "user_id,username" });
-		const id = String(me.user_id ?? me.id ?? "");
-		return id && me.username ? [{ id, username: me.username }] : [];
-	}
-	type Pages = { data?: Array<{ instagram_business_account?: Account & { profile_picture_url?: string } }>; paging?: { next?: string; cursors?: { after?: string } } };
-	const found = new Map<string, Account>();
-	let after: string | undefined;
-	do {
-		const page: Pages = await api<Pages>(ctx, `${FACEBOOK}/me/accounts`, token, { fields: "instagram_business_account{id,username,name,profile_picture_url}", limit: "100", ...(after && { after }) });
-		for (const { instagram_business_account: a } of page.data ?? []) if (a?.id && a.username) found.set(a.id, { id: a.id, username: a.username, name: a.name, picture: a.profile_picture_url });
-		const next = page.paging?.next ? page.paging.cursors?.after : undefined;
-		after = next === after ? undefined : next;
-	} while (after);
-	return [...found.values()];
-}
-
-/** The part of a post's address that names it, whichever form the address has. */
-export const shortcode = (link: unknown) => (typeof link === "string" ? link.match(/instagram\.com\/(?:[\w.]+\/)?(?:p|reels?|tv)\/([\w-]+)/)?.[1] : undefined);
-
 const CODE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 /** The second Instagram counts from in its post numbers. */
 const EPOCH = 1_314_220_021;
@@ -152,12 +67,6 @@ export const position = (code: string, timestamp: number) =>
 	code.length === 11
 		? Number(([...code].reduce((n, ch) => n * 64n + BigInt(CODE.indexOf(ch)), 0n) >> 23n) / 1000n)
 		: Math.floor(timestamp / 1000) - EPOCH;
-
-/** A video has a cover, a carousel shows its first photo. */
-export const picture = (m: Media): string | undefined => {
-	if (m.media_type === "VIDEO") return m.thumbnail_url;
-	return m.media_url && m.media_type !== "CAROUSEL_ALBUM" ? m.media_url : (m.children?.data?.map(picture).find(Boolean) ?? m.thumbnail_url ?? m.media_url);
-};
 
 const titleOf = (caption?: string) => [...(caption ?? "").replace(/\s+/g, " ").trim()].slice(0, 90).join("").trim() || "Instagram";
 
@@ -339,8 +248,7 @@ async function complete(ctx: Ctx, m: Media, code: string, post: Post) {
 async function pull(ctx: Ctx, config: Config, token: string, time: number) {
 	const until = Date.now() + time;
 	const account = await ctx.kv.get<Account>("account");
-	const from = isFacebook(token) ? `${FACEBOOK}/${account?.id}/media` : `${INSTAGRAM}/me/media`;
-	const answer = await api<{ data?: Media[]; paging?: { next?: string } }>(ctx, from, token, { fields: FIELDS, limit: String(config.keep) });
+	const answer = await newest(ctx, token, account?.id, config.keep);
 	// Known by the code in their address, which stays the same whichever way the account is connected.
 	const posts = (answer.data ?? []).flatMap((m) => {
 		const code = shortcode(m.permalink);
@@ -423,36 +331,20 @@ async function pull(ctx: Ctx, config: Config, token: string, time: number) {
 	return { added, removed, failed, left };
 }
 
-/** Only one run at a time, or two of them would add the same post twice. */
-async function locked<T>(ctx: Ctx, work: () => Promise<T>): Promise<T | null> {
-	const held = await ctx.kv.getVersioned<number>("lock");
-	if (held && held.value > Date.now()) return null;
-	const mine = await ctx.kv.compareAndSet("lock", held?.revision ?? null, Date.now() + LOCK_FOR);
-	if (!mine.applied) return null;
-	try {
-		return await work();
-	} finally {
-		await ctx.kv.compareAndDelete("lock", mine.revision);
-	}
-}
-
 async function run(ctx: Ctx, config: Config, token: string, time: number) {
 	const state = await getState(ctx);
 	const now = Date.now();
 	try {
 		if (now - (state.renewed ?? 0) > RENEW_AFTER) {
 			// A token that cannot be renewed today still works, so only a refused one stops the run.
-			const renewal = isFacebook(token)
-				? api<{ access_token?: string }>(ctx, FACEBOOK_RENEW, token, {})
-				: api<{ access_token?: string }>(ctx, `${INSTAGRAM}/refresh_access_token`, token, { grant_type: "ig_refresh_token" });
-			const fresh = await renewal.catch((error) => {
+			const fresh = await renewed(ctx, token).catch((error) => {
 				if (error instanceof InstagramError && error.reconnect) throw error;
 				ctx.log.warn("The token could not be renewed yet");
 				return null;
 			});
-			if (fresh?.access_token) {
-				await ctx.settings.set("token", fresh.access_token);
-				token = fresh.access_token;
+			if (fresh) {
+				await ctx.settings.set("token", fresh);
+				token = fresh;
 				state.renewed = now;
 				await ctx.kv.set("state", state);
 			}

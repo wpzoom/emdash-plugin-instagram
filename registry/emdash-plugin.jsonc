@@ -1,0 +1,46 @@
+{
+	"$schema": "./node_modules/@emdash-cms/plugin-cli/schemas/emdash-plugin.schema.json",
+
+	"slug": "instagram-feed",
+	// The Atmosphere (Bluesky) account that publishes. It is fixed by the first release.
+	"publisher": "wpzoom.com",
+	"license": "MIT",
+	"author": { "name": "WPZOOM", "url": "https://www.wpzoom.com" },
+	"security": { "url": "https://github.com/wpzoom/emdash-plugin-instagram/security" },
+	"repo": "https://github.com/wpzoom/emdash-plugin-instagram",
+
+	"name": "Instagram Feed",
+	"description": "Show the newest posts of an Instagram account on your site, always up to date.",
+	"keywords": ["instagram", "instagram feed", "social media", "photos", "gallery"],
+	"sections": {
+		"description": { "file": "listing/description.md" },
+		"installation": { "file": "listing/installation.md" },
+		"faq": { "file": "listing/faq.md" },
+		"security": { "file": "listing/security.md" }
+	},
+	"release": { "requires": { "env:emdash": ">=1.8.0" } },
+
+	// Site owners agree to these when they install. Changing any of them needs a new version.
+	"capabilities": ["network:request", "media:write", "admin.editor-draft:read", "admin.editor-draft:patch"],
+	// The account's posts, the page that renews Facebook's tokens, and the two networks photos come from.
+	"allowedHosts": ["graph.instagram.com", "graph.facebook.com", "www.wpzoom.com", "*.cdninstagram.com", "*.fbcdn.net"],
+	"storage": {},
+
+	"admin": {
+		"pages": [{ "path": "/instagram", "label": "Instagram", "icon": "instagram-logo" }],
+		// "secret" is what makes EmDash store the token encrypted.
+		"settingsSchema": {
+			"token": { "type": "secret", "label": "Access token", "description": "Filled in when you connect an account on the Instagram page. Leave it alone." }
+		},
+		"editorActions": [
+			{
+				"id": "add-feed",
+				"label": "Add Instagram feed",
+				"route": "add-feed",
+				"placement": "overflow",
+				"collections": ["pages", "posts"],
+				"draft": { "read": { "fields": ["content"] }, "patch": { "fields": ["content"] } }
+			}
+		]
+	}
+}

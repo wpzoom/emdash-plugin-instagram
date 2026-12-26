@@ -1,0 +1,6 @@
+- The access token is stored encrypted, with your site's `EMDASH_ENCRYPTION_KEY`.
+- The permission you give is to read the account's profile and posts. The plugin cannot post, comment or read messages.
+- Signing in goes through WPZOOM's Meta app and a page on wpzoom.com, which shows you the token.
+- A Facebook token is sent to wpzoom.com once a week, because only the owner of the Meta app can renew it. Instagram tokens go to Instagram only.
+- The plugin reads the content of a page only when you choose **Add Instagram feed**, and never saves or publishes a page.
+- The posts in the feed can be read by anyone at a public address on your site, as on Instagram.
