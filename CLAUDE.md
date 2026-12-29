@@ -18,7 +18,7 @@ A native EmDash plugin, published as the npm package `emdash-plugin-instagram`. 
 
 ## Release
 
-1. Raise `version` in `package.json` and `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`). Nothing else holds the number.
+1. Raise `version` in `package.json` and `package-lock.json` (`npm version <x.y.z> --no-git-tag-version`), and add a short entry to `CHANGELOG.md`. Nothing else holds the number.
 2. `npm pack`, and test the file in a fresh site.
 3. Commit on `main`, then stop. Pavel pushes and runs `npm publish`.
 
