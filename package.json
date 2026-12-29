@@ -1,6 +1,6 @@
 {
   "name": "emdash-plugin-instagram",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An Instagram feed for EmDash sites: the newest posts of an account, copied to the site.",
   "keywords": [
     "emdash",

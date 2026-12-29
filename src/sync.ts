@@ -10,7 +10,8 @@ const RUN_FOR = 5 * 60_000;
 export const SHORT_RUN = 40_000;
 /** All photos and videos of one post together. */
 const FILES_FOR = 150_000;
-const FILE_MAX = 80 * 1024 * 1024;
+/** Cloudflare gives a site 128 MB of memory, and a file is held in it while it is copied. */
+const FILE_MAX = 40 * 1024 * 1024;
 /** EmDash refuses an answer over 8 MB to a plugin, so bigger files come in parts. */
 const PART = 7 * 1024 * 1024;
 /** The last of these tries saves whatever it can get. The Instagram page runs several rounds in a few
@@ -120,7 +121,7 @@ async function remove(ctx: Ctx, id: string, post: Post) {
 
 /** Copies a file to the site. Null when it is something else than asked for, or too big. */
 async function copy(ctx: Ctx, src: string, name: string, kinds: RegExp, signal: AbortSignal) {
-	const parts: ArrayBuffer[] = [];
+	let whole = new Uint8Array(0);
 	let type = "";
 	let size = 0;
 	let total = Infinity;
@@ -141,14 +142,19 @@ async function copy(ctx: Ctx, src: string, name: string, kinds: RegExp, signal: 
 			await res.body?.cancel();
 			return null;
 		}
-		const part = await res.arrayBuffer();
+		const part = new Uint8Array(await res.arrayBuffer());
 		if (!part.byteLength) throw new Error("the file's server sent an empty part");
-		parts.push(part);
+		if (!size) {
+			total = range ? Number(range[2]) : part.byteLength;
+			// One buffer for all parts, so the file is never in memory twice.
+			whole = total === part.byteLength ? part : new Uint8Array(total);
+		}
+		if (size + part.byteLength > total) throw new Error("the file's server sent more than it said");
+		if (whole !== part) whole.set(part, size);
 		size += part.byteLength;
-		total = range ? Number(range[2]) : size;
 	}
 	const filename = `${name}.${type.split("/")[1].replace("jpeg", "jpg").replace("quicktime", "mov")}`;
-	const { mediaId, storageKey } = await ctx.media.upload(filename, type, await new Blob(parts).arrayBuffer());
+	const { mediaId, storageKey } = await ctx.media.upload(filename, type, whole.buffer);
 	return { id: mediaId, type, filename, storageKey };
 }
 

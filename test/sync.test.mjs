@@ -443,7 +443,7 @@ test("a video Instagram keeps to itself, or a huge one, is marked and not asked 
 	insta.posts = [post(1, { ...video("x"), media_url: undefined })];
 	await start();
 	assert.equal(byTitle("Post 1").data.slides[0].video, null);
-	insta.size = 500 * 1024 * 1024;
+	insta.size = 40 * 1024 * 1024 + 1;
 	insta.posts.push(post(2, video("y")));
 	await sync(ctx, config);
 	assert.equal(byTitle("Post 2").data.slides[0].video, null);
@@ -481,8 +481,24 @@ test("a video over EmDash's limit comes in parts and is put together whole", asy
 	const { upload } = ctx.media;
 	ctx.media.upload = async (name, type, bytes) => { if (type === "video/mp4") saved = new Uint8Array(bytes); return upload(name, type, bytes); };
 	await start();
-	assert.deepEqual([saved.length, saved[0], saved.at(-1)], [insta.size, 2, 3]);
+	const first = 7 * 1024 * 1024;
+	assert.deepEqual([saved.length, saved[0], saved[first - 1], saved[first], saved.at(-1)], [insta.size, 2, 2, 3, 3]);
 	assert.equal(asked.filter((u) => u.endsWith("/v.mp4")).length, 3);
+});
+
+test("a video whose server sends more than it said is not saved", async () => {
+	insta.size = 15 * 1024 * 1024;
+	insta.posts = [post(1, video("v"))];
+	const { fetch } = ctx.http;
+	ctx.http.fetch = async (url, init) => {
+		const res = await fetch(url, init);
+		if (!url.endsWith("/v.mp4") || init.headers.Range.startsWith("bytes=0-")) return res;
+		return new Response(new Uint8Array(9 * 1024 * 1024), { status: 206, headers: res.headers });
+	};
+	await start();
+	assert.equal(byTitle("Post 1").data.slides, undefined);
+	assert.equal(media.size, 1, "only the cover");
+	assert.match(JSON.stringify(logged), /sent more than it said/);
 });
 
 test("a refused video is asked for again, and after the last try is one to watch on Instagram", async () => {
